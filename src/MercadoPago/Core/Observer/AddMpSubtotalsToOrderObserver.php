@@ -20,12 +20,16 @@ class AddMpSubtotalsToOrderObserver implements ObserverInterface
         $quote = $observer->getQuote();
 
 
-        $financeCost = $quote->getShippingAddress()->getFinanceCostAmount();
-        $baseFinanceCost = $quote->getShippingAddress()->getBaseFinanceCostAmount();
+        $financeCost = (float) $quote->getShippingAddress()->getFinanceCostAmount();
+        $baseFinanceCost = (float) $quote->getShippingAddress()->getBaseFinanceCostAmount();
 
-        if (!empty($financeCost)) {
+        // Only positive finance cost values are copied to the order
+        if ($financeCost > 0 && $baseFinanceCost > 0) {
             $order->setFinanceCostAmount($financeCost);
             $order->setBaseFinanceCostAmount($baseFinanceCost);
+        } else {
+            $order->setFinanceCostAmount(0);
+            $order->setBaseFinanceCostAmount(0);
         }
 
         if ($order->getPayment()->getMethod() == "mercadopago_standard") {

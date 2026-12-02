@@ -14,6 +14,7 @@ use Magento\Sales\Model\ResourceModel\Status\Collection as StatusFactory;
 use Magento\Sales\Model\Service\InvoiceService;
 use MercadoPago\Core\Helper\Data as mpHelper;
 use MercadoPago\Core\Helper\Message\MessageInterface;
+use MercadoPago\Core\Helper\PaymentAmount;
 use MercadoPago\Core\Helper\Response;
 use MercadoPago\Core\Model\Core;
 use MercadoPago\Core\Model\Notifications\Notifications;
@@ -237,6 +238,7 @@ class MerchantOrder extends TopicsAbstract
     public function updateOrder($order, $data)
     {
         if (count($data['payments']) > 1) {
+            $data['approvedPaidTotal'] = PaymentAmount::getApprovedPaidAmount($data['payments']);
             $data['payments'][$data['statusFinal']['key']]['transaction_details']['total_paid_amount'] =
                 $data['statusFinal']['totals']['totalApproved'];
         }

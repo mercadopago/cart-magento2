@@ -16,6 +16,7 @@ use Magento\Store\Model\ScopeInterface;
 use MercadoPago\Core\Helper\ConfigData;
 use MercadoPago\Core\Helper\Data as mpHelper;
 use MercadoPago\Core\Helper\Message\MessageInterface;
+use MercadoPago\Core\Helper\PaymentAmount;
 use MercadoPago\Core\Helper\Response;
 use MercadoPago\Core\Helper\Round;
 use MercadoPago\Core\Lib\RestClient;
@@ -115,14 +116,10 @@ class Payment extends TopicsAbstract
         $newOrderStatus = parent::getConfigStatus($payment, $order->canCreditmemo());
         $currentOrderStatus = $order->getState();
         $orderTotal = Round::roundWithSiteId($order->getGrandTotal(), $this->getSiteId());
-        $couponMP = $payment['coupon_amount'];
-        $paidTotal = $payment['transaction_details']['total_paid_amount'];
+        $paidTotal = PaymentAmount::getPaidAmount($payment);
+        $isUnderpaid = !PaymentAmount::covers($orderTotal, $paidTotal);
 
-        if ($couponMP > 0) {
-            $paidTotal += $couponMP;
-        }
-
-        if ($orderTotal > $paidTotal) {
+        if ($isUnderpaid) {
             $newOrderStatus = 'fraud';
             $message .= __('<br/> Order total: %1', $order->getGrandTotal());
             $message .= __('<br/> Paid: %1', $paidTotal);
@@ -162,7 +159,10 @@ class Payment extends TopicsAbstract
 
         $responseInvoice = false;
         if ($payment['status'] == 'approved') {
-            $responseInvoice = $this->createInvoice($order, $message);
+            if (!$isUnderpaid) {
+                $responseInvoice = $this->createInvoice($order, $message);
+            }
+
             $this->addCardInCustomer($payment);
         }
 
@@ -207,7 +207,7 @@ class Payment extends TopicsAbstract
      */
     public function createInvoice($order, $message)
     {
-        if (!$order->hasInvoices()) {
+        if (!$order->hasInvoices() && $order->canInvoice()) {
             $invoice = $order->prepareInvoice();
             $invoice->register();
             $invoice->pay();

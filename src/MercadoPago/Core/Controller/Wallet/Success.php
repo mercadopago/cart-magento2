@@ -36,6 +36,12 @@ class Success extends AbstractAction
      */
     public function execute()
     {
+        if (!$this->walletPreference->isWalletButtonEnabled()) {
+            $this->messageManager->addErrorMessage(__('Mercado Pago Wallet is not available.'));
+
+            return $this->resultRedirectFactory->create()->setPath('checkout/cart');
+        }
+
         try {
             $paymentId = $this->getRequest()->getParam('payment_id', false);
 
@@ -43,7 +49,23 @@ class Success extends AbstractAction
                 throw new \Exception(__('Sorry, we can\'t process the payment id not found'));
             }
 
-            $this->walletPreference->processSuccessRequest($paymentId, $this->session);
+            $result = $this->walletPreference->processSuccessRequest($paymentId, $this->session);
+
+            if ($result === Wallet::SUCCESS_PAYMENT_NOT_MATCHING_QUOTE) {
+                $this->messageManager->addErrorMessage(
+                    __('We could not complete your order with this payment. Please contact the store.')
+                );
+
+                return $this->resultRedirectFactory->create()->setPath('checkout/cart');
+            }
+
+            if ($result !== Wallet::SUCCESS_ORDER_PLACED) {
+                $this->messageManager->addNoticeMessage(
+                    __('Your payment is being processed. You will receive an e-mail when your order is confirmed.')
+                );
+
+                return $this->resultRedirectFactory->create()->setPath('checkout/cart');
+            }
 
             return $this->resultRedirectFactory->create()->setPath('checkout/onepage/success');
         } catch (\Throwable $exception) {

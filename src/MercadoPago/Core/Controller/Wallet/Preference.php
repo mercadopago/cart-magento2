@@ -5,6 +5,7 @@ namespace MercadoPago\Core\Controller\Wallet;
 use Magento\Framework\App\Action\Context;
 use Magento\Framework\Controller\Result\JsonFactory;
 use Magento\Framework\Controller\ResultInterface;
+use Magento\Framework\Webapi\Exception as ExceptionHttpCode;
 use MercadoPago\Core\Model\Preference\Wallet;
 
 class Preference extends AbstractAction
@@ -28,6 +29,14 @@ class Preference extends AbstractAction
     public function execute()
     {
         $response = $this->resultJsonFactory->create();
+
+        if (!$this->walletPreference->isWalletButtonEnabled()) {
+            return $this->getErrorResponse(
+                $response,
+                (string) __('Mercado Pago Wallet is not available.'),
+                ExceptionHttpCode::HTTP_FORBIDDEN
+            );
+        }
 
         try {
             $preference = $this->walletPreference->makePreference();

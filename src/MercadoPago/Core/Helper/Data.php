@@ -188,6 +188,23 @@ class Data extends \Magento\Payment\Helper\Data
     }
 
     /**
+     * Log at error level, regardless of the advanced log configuration
+     *
+     * @param string $message
+     * @param string $name
+     * @param array|null $array
+     */
+    public function logError($message, $name = "mercadopago", $array = null)
+    {
+        if (!is_null($array)) {
+            $message .= " - " . json_encode($array);
+        }
+
+        $this->_mpLogger->setName($name);
+        $this->_mpLogger->error($message);
+    }
+
+    /**
      * @param null $accessToken
      * @return Api
      * @throws LocalizedException
