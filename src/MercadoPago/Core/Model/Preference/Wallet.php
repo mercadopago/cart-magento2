@@ -10,6 +10,7 @@ use Magento\Customer\Api\Data\CustomerInterface as DataCustomerInterface;
 use Magento\Customer\Model\Customer;
 use Magento\Customer\Model\Session as CustomerSession;
 use Magento\Framework\Api\ExtensibleDataInterface;
+use Magento\Framework\App\ObjectManager;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\ProductMetadataInterface;
 use Magento\Framework\Exception\CouldNotSaveException;
@@ -28,9 +29,12 @@ use Magento\Store\Model\ScopeInterface;
 use MercadoPago\Core\Block\Adminhtml\System\Config\Version;
 use MercadoPago\Core\Helper\ConfigData;
 use MercadoPago\Core\Helper\Data;
+use MercadoPago\Core\Helper\PaymentAmount;
+use MercadoPago\Core\Helper\Response;
 use MercadoPago\Core\Helper\Round;
 use MercadoPago\Core\Helper\SponsorId;
 use MercadoPago\Core\Lib\Api;
+use MercadoPago\Core\Logger\Logger as MpLogger;
 use MercadoPago\Core\Model\Notifications\Topics\Payment;
 
 /**
@@ -45,6 +49,29 @@ class Wallet
     const SUCCESS_PATH = 'mercadopago/wallet/success';
 
     const FAILURE_PATH = 'mercadopago/wallet/failure';
+
+    const LOG_NAME = 'mercadopago-wallet.log';
+
+    /**
+     * Payment statuses for which the success return creates the order
+     */
+    const STATUSES_TO_CREATE_ORDER = [
+        'approved',
+        'pending',
+        'in_process',
+        'authorized',
+    ];
+
+    const DIFFERENCE_ITEM_TITLE = 'Difference amount of the items with a total';
+
+    /**
+     * Results of processSuccessRequest()
+     */
+    const SUCCESS_ORDER_PLACED = 'order_placed';
+
+    const SUCCESS_LEFT_TO_NOTIFICATION = 'left_to_notification';
+
+    const SUCCESS_PAYMENT_NOT_MATCHING_QUOTE = 'payment_not_matching_quote';
 
     /**
      * @var CheckoutSession
@@ -117,6 +144,11 @@ class Wallet
     protected $logger;
 
     /**
+     * @var MpLogger
+     */
+    protected $mpLogger;
+
+    /**
      * Wallet constructor.
      *
      * @param CheckoutSession          $checkoutSession
@@ -133,6 +165,7 @@ class Wallet
      * @param Payment                  $paymentNotification
      * @param OrderInterface           $order
      * @param Logger                   $logger
+     * @param MpLogger|null            $mpLogger
      */
     public function __construct(
         CheckoutSession $checkoutSession,
@@ -148,7 +181,8 @@ class Wallet
         UrlInterface $urlBuilder,
         Payment $paymentNotification,
         OrderInterface $order,
-        Logger $logger
+        Logger $logger,
+        MpLogger $mpLogger = null
     ) {
         $this->checkoutSession     = $checkoutSession;
         $this->customerSession     = $customerSession;
@@ -164,6 +198,7 @@ class Wallet
         $this->paymentNotification = $paymentNotification;
         $this->order               = $order;
         $this->logger              = $logger;
+        $this->mpLogger            = $mpLogger ?: ObjectManager::getInstance()->get(MpLogger::class);
     }//end __construct()
 
     /**
@@ -179,13 +214,14 @@ class Wallet
 
     /**
      * @param  $merchantOrder
+     * @param  array|null $payments payments already loaded by the notification
      * @return OrderInterface
      * @throws LocalizedException
      * @throws NoSuchEntityException
      * @throws CouldNotSaveException
      * @throws Exception
      */
-    public function processNotification($merchantOrder)
+    public function processNotification($merchantOrder, $payments = null)
     {
         $preference = $this->loadPreference($merchantOrder['preference_id']);
 
@@ -205,9 +241,27 @@ class Wallet
         }
 
         $lastPayment = $merchantOrder['payments'][($totalQuantity - 1)];
-        $payment     = $this->loadPayment($lastPayment['id']);
 
-        $order = $this->createOrderByPaymentWithQuote($payment);
+        if (is_array($payments) && $payments) {
+            $payments   = $this->completePayments($payments, $merchantOrder['payments']);
+            $payment    = $this->findPayment($payments, $lastPayment['id']);
+            $paidAmount = $totalQuantity > 1
+                ? PaymentAmount::getApprovedPaidAmount($payments)
+                : PaymentAmount::getPaidAmount($payment);
+        } else {
+            $payment    = $this->loadPayment($lastPayment['id']);
+            $paidAmount = PaymentAmount::getPaidAmount($payment);
+
+            if ($totalQuantity > 1) {
+                $paidAmount = $this->getApprovedPaymentsAmount($merchantOrder['payments'], $payment);
+            }
+        }
+
+        $order = $this->createOrderByPaymentWithQuote($payment, $paidAmount);
+
+        if ($order === null) {
+            throw new Exception(__('The payment amount does not match the order total.'), Response::HTTP_BAD_REQUEST);
+        }
 
         if (!$order->getIncrementId()) {
             throw new Exception(__('Error to create. Order #%1 not available yet.', $merchantOrder['external_reference']), 500);
@@ -219,6 +273,9 @@ class Wallet
     /**
      * @param  $paymentId
      * @param CheckoutSession $session
+     * @return string SUCCESS_ORDER_PLACED; SUCCESS_LEFT_TO_NOTIFICATION when the payment does not belong to
+     *                the quote of the current session or its status does not create the order here;
+     *                SUCCESS_PAYMENT_NOT_MATCHING_QUOTE when the payment amount or currency does not match the quote
      * @throws LocalizedException
      * @throws NoSuchEntityException
      * @throws CouldNotSaveException
@@ -226,15 +283,39 @@ class Wallet
      */
     public function processSuccessRequest($paymentId, CheckoutSession $session)
     {
+        $sessionQuoteId     = $session->getQuoteId();
         $payment            = $this->loadPayment($paymentId);
         $orderIncrementalId = $payment['external_reference'];
+
+        $paymentQuoteId = isset($payment['metadata']['quote_id']) ? $payment['metadata']['quote_id'] : null;
+        if (empty($paymentQuoteId) || empty($sessionQuoteId) || (int) $paymentQuoteId !== (int) $sessionQuoteId) {
+            $this->helperData->log(
+                'Wallet payment does not belong to the session quote, success page not processed',
+                self::LOG_NAME,
+                [
+                    'payment_id'       => $paymentId,
+                    'payment_quote_id' => $paymentQuoteId,
+                    'session_quote_id' => $sessionQuoteId,
+                ]
+            );
+
+            return self::SUCCESS_LEFT_TO_NOTIFICATION;
+        }
 
         $order = $this->loadOrderByIncrementalId($orderIncrementalId);
 
         if (!$order->getIncrementId()) {
+            if (!isset($payment['status']) || !in_array($payment['status'], self::STATUSES_TO_CREATE_ORDER, true)) {
+                return self::SUCCESS_LEFT_TO_NOTIFICATION;
+            }
+
             $quote = $session->getQuote();
             $quote->getPayment()->setMethod('mercadopago_custom');
-            $order = $this->createOrderByPaymentWithQuote($payment);
+            $order = $this->createOrderByPaymentWithQuote($payment, PaymentAmount::getPaidAmount($payment));
+
+            if ($order === null) {
+                return self::SUCCESS_PAYMENT_NOT_MATCHING_QUOTE;
+            }
         }
 
         if (!$order->getIncrementId()) {
@@ -247,16 +328,30 @@ class Wallet
         $session->setLastQuoteId($payment['metadata']['quote_id']);
         $session->setLastOrderId($payment['external_reference']);
         $session->setLastRealOrderId($payment['external_reference']);
+
+        return self::SUCCESS_ORDER_PLACED;
     }//end processSuccessRequest()
 
     /**
-     * @param $payment
-     * @return OrderInterface
+     * Wallet button is only available when it is enabled for the custom checkout
+     *
+     * @return boolean
+     */
+    public function isWalletButtonEnabled()
+    {
+        return $this->scopeConfig->isSetFlag(ConfigData::PATH_CUSTOM_ACTIVE, ScopeInterface::SCOPE_STORE)
+            && $this->scopeConfig->isSetFlag(ConfigData::PATH_CUSTOM_WALLET_BUTTON, ScopeInterface::SCOPE_STORE);
+    }//end isWalletButtonEnabled()
+
+    /**
+     * @param  array $payment
+     * @param  float $paidAmount amount paid for the quote (see PaymentAmount::getPaidAmount)
+     * @return OrderInterface|null null when the paid amount or currency does not match the quote
      * @throws LocalizedException
      * @throws NoSuchEntityException
      * @throws CouldNotSaveException
      */
-    protected function createOrderByPaymentWithQuote($payment)
+    protected function createOrderByPaymentWithQuote($payment, $paidAmount)
     {
         $quoteId = $payment['metadata']['quote_id'];
 
@@ -264,10 +359,122 @@ class Wallet
         $quote->getPayment()->setAdditionalInformation('purpose', 'wallet_purchase');
         $quote->getPayment()->importData(['method' => 'mercadopago_basic']);
 
+        // Compare with the totals placeOrder() will use (already collected totals are not collected again)
+        $quote->collectTotals();
+
+        if (!$this->isPaymentMatchingQuote($payment, $paidAmount, $quote)) {
+            return null;
+        }
+
         $orderId = $this->quoteManagement->placeOrder($quote->getId());
 
         return $this->loadOrderById($orderId);
     }//end createOrderByPaymentWithQuote()
+
+    /**
+     * The payment must be in the quote currency and the paid amount must cover the quote grand total
+     *
+     * @param  array $payment
+     * @param  float $paidAmount
+     * @param  CartInterface|Quote $quote
+     * @return boolean
+     */
+    protected function isPaymentMatchingQuote($payment, $paidAmount, $quote)
+    {
+        $quoteTotal    = Round::roundWithSiteId($quote->getGrandTotal(), $this->getSiteId());
+        $quoteCurrency = (string) $quote->getQuoteCurrencyCode();
+        $paidCurrency  = isset($payment['currency_id']) ? (string) $payment['currency_id'] : '';
+
+        $isValid = $quoteCurrency !== ''
+            && strtoupper($paidCurrency) === strtoupper($quoteCurrency)
+            && PaymentAmount::covers($quoteTotal, $paidAmount);
+
+        if (!$isValid) {
+            $this->mpLogger->setName(self::LOG_NAME);
+            $this->mpLogger->error(
+                'Wallet payment amount or currency differs from the quote, order not created - ' . json_encode([
+                    'payment_id'     => isset($payment['id']) ? $payment['id'] : null,
+                    'quote_id'       => $quote->getId(),
+                    'quote_total'    => $quoteTotal,
+                    'quote_currency' => $quoteCurrency,
+                    'paid_amount'    => $paidAmount,
+                    'paid_currency'  => $paidCurrency,
+                ])
+            );
+        }
+
+        return $isValid;
+    }//end isPaymentMatchingQuote()
+
+    /**
+     * Completes the payments loaded by the notification with any merchant order payment missing from them,
+     * so the paid amount is computed over every payment of the merchant order and only over those.
+     *
+     * @param  array $payments payments already loaded from the API
+     * @param  array $merchantOrderPayments payments listed in the merchant order (id, status)
+     * @return array
+     * @throws Exception
+     */
+    protected function completePayments($payments, $merchantOrderPayments)
+    {
+        $loaded = [];
+        foreach ($payments as $payment) {
+            if (isset($payment['id'])) {
+                $loaded[(string) $payment['id']] = $payment;
+            }
+        }
+
+        $completed = [];
+        foreach ($merchantOrderPayments as $merchantOrderPayment) {
+            $id = (string) $merchantOrderPayment['id'];
+            if (isset($completed[$id])) {
+                continue;
+            }
+
+            $completed[$id] = isset($loaded[$id]) ? $loaded[$id] : $this->loadPayment($merchantOrderPayment['id']);
+        }
+
+        return array_values($completed);
+    }//end completePayments()
+
+    /**
+     * @param  array $payments payments already loaded from the API
+     * @param  int|string $paymentId
+     * @return array
+     * @throws Exception
+     */
+    protected function findPayment($payments, $paymentId)
+    {
+        foreach ($payments as $payment) {
+            if (isset($payment['id']) && $payment['id'] == $paymentId) {
+                return $payment;
+            }
+        }
+
+        return $this->loadPayment($paymentId);
+    }//end findPayment()
+
+    /**
+     * @param  array $merchantOrderPayments
+     * @param  array $loadedPayment payment already loaded from the API
+     * @return float sum of the paid amount of the approved payments
+     * @throws Exception
+     */
+    protected function getApprovedPaymentsAmount($merchantOrderPayments, $loadedPayment)
+    {
+        $payments = [];
+        foreach ($merchantOrderPayments as $merchantOrderPayment) {
+            if (!isset($merchantOrderPayment['status']) || $merchantOrderPayment['status'] !== 'approved') {
+                continue;
+            }
+
+            $payments[] = $merchantOrderPayment['id'] == $loadedPayment['id']
+                ? $loadedPayment
+                : $this->loadPayment($merchantOrderPayment['id']);
+        }
+
+        return PaymentAmount::getApprovedPaidAmount($payments);
+    }//end getApprovedPaymentsAmount()
 
     /**
      * @param  $incrementalId
@@ -524,6 +731,20 @@ class Wallet
         $tax = $this->getTaxAmount($quote);
         if ($tax > 0) {
             $items[] = $this->getItemDiscountTax(__('Tax'), $tax, $siteId);
+        }
+
+        // Items and shipping must add up to the rounded grand total, as in the Checkout Pro preference
+        $itemsTotal = Round::roundWithSiteId($quote->getShippingAddress()->getShippingAmount(), $siteId);
+        foreach ($items as $item) {
+            $itemsTotal += $item['unit_price'] * $item['quantity'];
+        }
+
+        $difference = Round::roundWithSiteId(
+            Round::roundWithSiteId($quote->getGrandTotal(), $siteId) - $itemsTotal,
+            $siteId
+        );
+        if ($difference != 0) {
+            $items[] = $this->getItemDiscountTax(self::DIFFERENCE_ITEM_TITLE, $difference, $siteId);
         }
 
         return $items;

@@ -9,157 +9,41 @@ namespace MercadoPago\Core\Model\Quote;
  */
 class FinanceCost extends \Magento\Quote\Model\Quote\Address\Total\AbstractTotal
 {
-
-    /**
-     * @var \Magento\Framework\Registry
-     */
-    protected $_registry;
-
-    /**
-     * @var \Magento\Checkout\Model\Session
-     */
-    protected $_checkoutSession;
-
-    /**
-     * Request object
-     *
-     * @var \Magento\Framework\App\RequestInterface
-     */
-    protected $_request;
-
     /**
      * FinanceCost constructor.
-     *
-     * @param \Magento\Framework\Registry $registry
      */
-    public function __construct(
-        \Magento\Framework\Registry $registry,
-        \Magento\Checkout\Model\Session $checkoutSession,
-        \Magento\Framework\App\RequestInterface $request
-    ) {
+    public function __construct()
+    {
         $this->setCode('finance_cost');
-        $this->_registry = $registry;
-        $this->_checkoutSession = $checkoutSession;
-        $this->_request = $request;
-    }
-
-
-    /**
-     * Determine if should apply subtotal
-     *
-     * @param $address
-     * @param $shippingAssignment
-     *
-     * @return bool
-     */
-    protected function _getFinancingCondition($address, $shippingAssignment)
-    {
-        $items = $shippingAssignment->getItems();
-
-        return ($address->getAddressType() == \Magento\Customer\Helper\Address::TYPE_SHIPPING
-            && count($items)
-            && $this->_request->getModuleName() == 'mercadopago'
-        );
     }
 
     /**
-     * Return subtotal quote
+     * Collect address finance cost amount
      *
-     * @return float
-     */
-    protected function _getSubtotalAmount()
-    {
-        $quote = $this->_checkoutSession->getQuote();
-        $subtotal = $quote->getSubtotalWithDiscount() + $quote->getShippingAddress()->getShippingAmount();
-
-        return $subtotal;
-    }
-
-    /**
-     * Return subtotal quote
-     *
-     * @return float
-     */
-    protected function _getTaxAmount()
-    {
-        $totals = $this->_checkoutSession->getQuote()->getTotals();
-        $tax = 0;
-        if (isset($totals['tax'])) {
-            $tax = ($totals['tax']->getValue() > 0) ? $totals['tax']->getValue() : 0;
-
-        }
-
-        return $tax;
-    }
-
-    /**
-     * Return mp discount
-     *
-     * @return float|int
-     */
-    protected function _getDiscountAmount()
-    {
-        $quote = $this->_checkoutSession->getQuote();
-        $totals = $quote->getShippingAddress()->getTotals();
-        $discount = (isset($totals['discount_coupon'])) ? $totals['discount_coupon']['value'] : 0;
-
-        return $discount;
-    }
-
-    /**
-     * Caluclate finance cost amount
-     *
-     * @return int|mixed
-     */
-    protected function _getFinanceCostAmount()
-    {
-        $totalAmount = $this->_registry->registry('mercadopago_total_amount');
-        if (empty($totalAmount)) {
-            return 0;
-        }
-        $initAmount = $this->_getSubtotalAmount();
-        $discountAmount = $this->_getDiscountAmount();
-        $taxAmount = $this->_getTaxAmount();
-
-        $balance = $totalAmount - $initAmount - $discountAmount - $taxAmount;
-
-        return $balance;
-    }
-
-
-    /**
-     * Collect address discount amount
+     * The finance cost is kept at zero on the quote address. The amount charged by
+     * Mercado Pago is taken from the payment response.
      *
      * @param \Magento\Quote\Model\Quote $quote
      * @param \Magento\Quote\Api\Data\ShippingAssignmentInterface $shippingAssignment
      * @param \Magento\Quote\Model\Quote\Address\Total $total
      *
      * @return $this
-     * @SuppressWarnings(PHPMD.CyclomaticComplexity)
      */
     public function collect(
         \Magento\Quote\Model\Quote $quote,
         \Magento\Quote\Api\Data\ShippingAssignmentInterface $shippingAssignment,
         \Magento\Quote\Model\Quote\Address\Total $total
     ) {
+        parent::collect($quote, $shippingAssignment, $total);
+
         $address = $shippingAssignment->getShipping()->getAddress();
+        $address->setFinanceCostAmount(0);
+        $address->setBaseFinanceCostAmount(0);
 
-        if ($this->_getFinancingCondition($address, $shippingAssignment)) {
-            parent::collect($quote, $shippingAssignment, $total);
-
-            $balance = $this->_getFinanceCostAmount();
-
-            $address->setFinanceCostAmount($balance);
-            $address->setBaseFinanceCostAmount($balance);
-
-            $total->setFinanceCostDescription($this->getCode());
-            $total->setFinanceCostAmount($balance);
-            $total->setBaseFinanceCostAmount($balance);
-
-        }
-
-        $total->addTotalAmount($this->getCode(), $address->getFinanceCostAmount());
-        $total->addBaseTotalAmount($this->getCode(), $address->getBaseFinanceCostAmount());
+        $total->setFinanceCostAmount(0);
+        $total->setBaseFinanceCostAmount(0);
+        $total->setTotalAmount($this->getCode(), 0);
+        $total->setBaseTotalAmount($this->getCode(), 0);
 
         return $this;
     }

@@ -549,3 +549,7 @@
 "Set up your interest payments","Configura pagos"
 "At Mercado Pago you can choose the fee you pay for each purchase.","En Mercado Pago puedes elegir la tarifa que pagas en cada venta."
 "Set up interest payments","Configurar tasas y plazos"
+"Your payment is being processed. You will receive an e-mail when your order is confirmed.", "Tu pago está siendo procesado. Recibirás un e-mail cuando tu pedido sea confirmado."
+"Mercado Pago Wallet is not available.", "La billetera Mercado Pago no está disponible."
+"Invoice not created: paid amount %1 is lower than order total %2.", "Factura no creada: el monto pagado %1 es menor que el total del pedido %2."
+"We could not complete your order with this payment. Please contact the store.", "No pudimos completar tu pedido con este pago. Por favor, contacta a la tienda."

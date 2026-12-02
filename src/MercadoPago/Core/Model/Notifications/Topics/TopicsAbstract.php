@@ -18,6 +18,7 @@ use Magento\Store\Model\ScopeInterface;
 use MercadoPago\Core\Helper\ConfigData;
 use MercadoPago\Core\Helper\Data;
 use MercadoPago\Core\Helper\Message\MessageInterface;
+use MercadoPago\Core\Helper\PaymentAmount;
 use MercadoPago\Core\Helper\Response;
 use MercadoPago\Core\Helper\Round;
 use MercadoPago\Core\Model\Transaction;
@@ -403,14 +404,23 @@ abstract class TopicsAbstract
             return ['text' => $message, 'code' => Response::HTTP_OK];
         }
 
-        $this->updateStatus($order, $payment, $message);
+        $paidTotal = isset($data['approvedPaidTotal'])
+            ? $data['approvedPaidTotal'] : PaymentAmount::getPaidAmount($payment);
+
+        $this->updateStatus($order, $payment, $message, $paidTotal);
 
         try {
             $infoPayments = $order->getPayment()->getAdditionalInformation();
             if ($this->_getMulticardLastValue($payment['status']) == 'approved') {
+                $orderTotal  = Round::roundWithSiteId($order->getGrandTotal(), $this->getSiteId());
+                $isUnderpaid = !PaymentAmount::covers($orderTotal, $paidTotal);
                 $this->_handleTwoCards($payment, $infoPayments);
                 $this->_dataHelper->setOrderSubtotals($payment, $order);
-                $this->_createInvoice($order);
+                if (!$isUnderpaid) {
+                    $this->_createInvoice($order);
+                } else {
+                    $this->addInvoiceNotCreatedComment($order, $payment, $paidTotal, $orderTotal);
+                }
                 if (isset($payment['metadata']) && isset($payment['metadata']['token'])) {
                     $order->getPayment()->getMethodInstance()->customerAndCards($payment['metadata']['token'], $payment);
                 }
@@ -427,24 +437,41 @@ abstract class TopicsAbstract
     }
 
     /**
+     * @param Order $order
+     * @param array $payment
+     * @param float $paidTotal see PaymentAmount::getPaidAmount
+     * @param float $orderTotal
+     */
+    protected function addInvoiceNotCreatedComment($order, $payment, $paidTotal, $orderTotal)
+    {
+        $comment = __('Invoice not created: paid amount %1 is lower than order total %2.', $paidTotal, $orderTotal);
+        $order->addStatusHistoryComment($comment);
+        $order->save();
+
+        $this->_dataHelper->logError((string) $comment, 'mercadopago-basic.log', [
+            'order_id'   => $order->getIncrementId(),
+            'payment_id' => isset($payment['id']) ? $payment['id'] : null,
+        ]);
+    }
+
+    /**
      * @param $order
      * @param $payment
      * @param $message
+     * @param float|null $paidTotal see PaymentAmount::getPaidAmount, defaults to the amount of $payment
      * @return mixed
      */
-    public function updateStatus($order, $payment, $message)
+    public function updateStatus($order, $payment, $message, $paidTotal = null)
     {
         if ($order->getState() !== Order::STATE_COMPLETE) {
             $statusOrder = $this->getConfigStatus($payment, $order->canCreditmemo());
             $orderTotal  = Round::roundWithSiteId($order->getGrandTotal(), $this->getSiteId());
-            $couponMP = $payment['coupon_amount'];
-            $paidTotal = $payment['transaction_details']['total_paid_amount'];
 
-            if ($couponMP > 0) {
-                $paidTotal += $couponMP;
+            if ($paidTotal === null) {
+                $paidTotal = PaymentAmount::getPaidAmount($payment);
             }
 
-            if ($orderTotal > $paidTotal) {
+            if (!PaymentAmount::covers($orderTotal, $paidTotal)) {
                 $statusOrder = 'fraud';
                 $message .= __('<br/> Order total: %1', $order->getGrandTotal());
                 $message .= __('<br/> Paid: %1', $paidTotal);
@@ -513,7 +540,7 @@ abstract class TopicsAbstract
      */
     public function _createInvoice($order)
     {
-        if (!$order->hasInvoices()) {
+        if (!$order->hasInvoices() && $order->canInvoice()) {
             $invoice = $this->_invoiceService->prepareInvoice($order);
             $invoice->register();
             $invoice->pay();

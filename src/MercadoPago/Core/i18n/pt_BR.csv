@@ -538,3 +538,7 @@ Cannot operate between users from different countries.", "Não é possível oper
 "Set up your interest payments","Configure tarifas"
 "At Mercado Pago you can choose the fee you pay for each purchase.","No Mercado Pago você pode escolher a tarifa que vai pagar em cada compra."
 "Set up interest payments","Configurar tarifas"
+"Your payment is being processed. You will receive an e-mail when your order is confirmed.", "Seu pagamento está sendo processado. Você receberá um e-mail quando seu pedido for confirmado."
+"Mercado Pago Wallet is not available.", "A carteira Mercado Pago não está disponível."
+"Invoice not created: paid amount %1 is lower than order total %2.", "Fatura não criada: o valor pago %1 é menor que o total do pedido %2."
+"We could not complete your order with this payment. Please contact the store.", "Não conseguimos concluir seu pedido com este pagamento. Entre em contato com a loja."

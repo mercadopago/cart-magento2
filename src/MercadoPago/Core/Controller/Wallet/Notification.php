@@ -70,7 +70,7 @@ class Notification extends NotificationBase
                 );
             }
 
-            $order = $this->wallet->processNotification($merchantOrder);
+            $order = $this->wallet->processNotification($merchantOrder, $data['payments']);
             if ($order->getStatus() === 'canceled') {
                 throw new \Exception(
                     __('Order already canceled: ') . $merchantOrder["external_reference"],
